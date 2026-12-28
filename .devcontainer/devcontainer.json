@@ -1,7 +1,7 @@
 {
   "name": "TickTick Home Assistant integration",
   "image": "mcr.microsoft.com/devcontainers/python:3.14",
-  "postCreateCommand": "pip install -r requirements_test.txt",
+  "postCreateCommand": "bash scripts/install-test-requirements.sh",
   "forwardPorts": [8123],
   "portsAttributes": {
     "8123": {

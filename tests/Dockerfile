@@ -7,5 +7,6 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY requirements_test.txt .
-RUN pip install --no-cache-dir -r requirements_test.txt
+COPY scripts/install-test-requirements.sh scripts/
+RUN bash scripts/install-test-requirements.sh --no-cache-dir
 CMD ["pytest"]
