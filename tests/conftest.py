@@ -77,6 +77,12 @@ def auto_enable_custom_integrations(enable_custom_integrations):
     return
 
 
+@pytest.fixture(autouse=True)
+def no_retry_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retry a failed read at once instead of after a few seconds."""
+    monkeypatch.setattr("custom_components.ticktick.coordinator.RETRY_DELAY", 0)
+
+
 @pytest.fixture
 def config_entry(hass: HomeAssistant) -> MockConfigEntry:
     """Return a config entry with a valid access token and no refresh token."""

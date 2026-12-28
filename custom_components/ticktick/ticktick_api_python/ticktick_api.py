@@ -26,6 +26,10 @@ class TickTickAuthError(Exception):
     """TickTick rejected the access token."""
 
 
+class TickTickServerError(Exception):
+    """TickTick answered with a server error (5xx), which is usually brief."""
+
+
 def _project_body(
     name: str | None,
     color: str | None,
@@ -203,6 +207,15 @@ class TickTickAPIClient:
             raise TickTickAuthError(
                 f"Unsucessful response from TickTick, status code: {response.status}"
             )
-        raise Exception(  # noqa: TRY002
-            f"Unsucessful response from TickTick, status code: {response.status}, content: {await response.json()}"
+        try:
+            content = await response.json()
+        except Exception:  # noqa: BLE001
+            # A gateway error may come as an HTML page
+            content = await response.text()
+        message = (
+            f"Unsucessful response from TickTick, status code: {response.status}, "
+            f"content: {content}"
         )
+        if response.status >= 500:
+            raise TickTickServerError(message)
+        raise Exception(message)  # noqa: TRY002

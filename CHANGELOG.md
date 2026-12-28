@@ -2,6 +2,15 @@
 
 Each release has a section here; its text becomes the release notes on GitHub.
 
+## 2.6.1
+
+Rides out TickTick's brief server errors.
+
+### Fixed
+
+- **A brief server error is tried again.** TickTick regularly answers a single request with a 500 (`unknown_exception`) that is gone a moment later. A read that fails like that, times out or loses its connection is now tried once more after five seconds. Writes are not retried: one that failed may still have gone through, and sending it again could add a task twice. A list is only reported in the log when its second try fails as well.
+- **A failing list overview no longer makes everything unavailable.** When TickTick fails to return the overview of your lists, the lists from the last update are used and their tasks are still fetched, instead of every TickTick entity becoming unavailable until the next poll. This is logged once, until the overview answers again.
+
 ## 2.6.0
 
 Adds calendars, task count sensors and diagnostics. Requires Home Assistant 2026.10 or newer.

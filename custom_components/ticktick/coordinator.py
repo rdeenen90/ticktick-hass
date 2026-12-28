@@ -2,8 +2,10 @@
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 
+from aiohttp import ClientError
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
@@ -13,12 +15,22 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .const import DOMAIN, INBOX_ID
 from .ticktick_api_python.models.project import Kind, Project
 from .ticktick_api_python.models.project_with_tasks import ProjectWithTasks
-from .ticktick_api_python.ticktick_api import TickTickAPIClient, TickTickAuthError
+from .ticktick_api_python.ticktick_api import (
+    TickTickAPIClient,
+    TickTickAuthError,
+    TickTickServerError,
+)
 
 type TickTickConfigEntry = ConfigEntry[TickTickCoordinator]
 
 # Seconds to wait for one answer from TickTick before giving up on it
 REQUEST_TIMEOUT = 30
+
+# TickTick regularly answers a single request with a 500 that is gone a moment
+# later. A read that fails like that is tried once more after this many seconds.
+RETRY_DELAY = 5
+# Failures worth that second try: server errors, time-outs and dropped connections
+TRANSIENT_ERRORS = (TickTickServerError, TimeoutError, ClientError)
 
 # The entity domains that show one TickTick list each
 LIST_DOMAINS = ("todo", "calendar")
@@ -60,21 +72,35 @@ class TickTickCoordinator(DataUpdateCoordinator[dict[str, ProjectWithTasks]]):
         self.api = api
         self.projects: dict[str, Project] = {}
         self.failing: set[str] = set()
+        self.project_list_failing = False
         self.access_token = access_token
 
     async def _async_update_data(self) -> dict[str, ProjectWithTasks]:
         """Fetch the current projects and their tasks from the TickTick API."""
         try:
-            async with asyncio.timeout(REQUEST_TIMEOUT):
-                projects = await self.api.get_projects()
+            projects = await self._read(self.api.get_projects)
         except TickTickAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except Exception as err:
-            raise UpdateFailed(f"Error communicating with API: {err}") from err
-
-        # Fetched on every update, so lists added, renamed or deleted in
-        # TickTick are picked up without a reload
-        self.projects = {INBOX_ID: INBOX} | {project.id: project for project in projects}
+            if not self.projects:
+                # Nothing known yet to fall back on
+                raise UpdateFailed(f"Error communicating with API: {err}") from err
+            # Keep the lists from the last update and still fetch their tasks,
+            # rather than making every entity unavailable until the next poll
+            if not self.project_list_failing:
+                self.logger.warning(
+                    "Could not fetch the TickTick lists, using those from the "
+                    "last update: %r",
+                    err,
+                )
+            self.project_list_failing = True
+        else:
+            self.project_list_failing = False
+            # Fetched on every update, so lists added, renamed or deleted in
+            # TickTick are picked up without a reload
+            self.projects = {INBOX_ID: INBOX} | {
+                project.id: project for project in projects
+            }
 
         data: dict[str, ProjectWithTasks] = {}
         failed: dict[str, Exception] = {}
@@ -143,8 +169,24 @@ class TickTickCoordinator(DataUpdateCoordinator[dict[str, ProjectWithTasks]]):
 
     async def _fetch_project(self, project: Project) -> ProjectWithTasks:
         """Fetch one project with its open tasks."""
-        async with asyncio.timeout(REQUEST_TIMEOUT):
-            response = await self.api.get_project_with_tasks(
-                project.id, returnAsJson=True
-            )
+        response = await self._read(
+            lambda: self.api.get_project_with_tasks(project.id, returnAsJson=True)
+        )
         return ProjectWithTasks.from_dict(response, project)
+
+    async def _read[T](self, request: Callable[[], Awaitable[T]]) -> T:
+        """Read from TickTick, trying once more after a transient failure.
+
+        Only reads are retried: a write that failed with a 500 may still have
+        gone through, and sending it again could, say, add a task twice.
+        """
+        try:
+            async with asyncio.timeout(REQUEST_TIMEOUT):
+                return await request()
+        except TRANSIENT_ERRORS as err:
+            self.logger.debug(
+                "TickTick request failed, trying again in %s s: %r", RETRY_DELAY, err
+            )
+        await asyncio.sleep(RETRY_DELAY)
+        async with asyncio.timeout(REQUEST_TIMEOUT):
+            return await request()
